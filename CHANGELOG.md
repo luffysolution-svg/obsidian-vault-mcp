@@ -2,6 +2,11 @@
 
 All notable changes to Obsidian Vault MCP are recorded in this file.
 
+## 3.0.3 — 2026-12-05
+
+- Require MCP Python SDK 1.30 or newer (below 2.0) and lock to 1.30.0 for CVE-2026-115563. Thanks to Prem95 for PR #19.
+- Wait for the stdio initialize and tools/list replies before closing the server connection, preventing intermittent installer and wheel smoke-check failures.
+
 ## 3.0.2 — 2026-08-11
 
 ### Fixed

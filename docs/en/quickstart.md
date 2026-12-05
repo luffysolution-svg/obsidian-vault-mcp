@@ -5,10 +5,10 @@ lang: en
 ---
 # Quick start
 
-Install 3.0.2 and confirm the runtime contract:
+Install 3.0.3 and confirm the runtime contract:
 
 ```bash
-uv tool install "zotero-obsidian-mcp==3.0.2"
+uv tool install "zotero-obsidian-mcp==3.0.3"
 obsidian-vault-mcp call literature_version --json '{}'
 ```
 
