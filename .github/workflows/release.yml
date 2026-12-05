@@ -422,7 +422,8 @@ jobs:
 
             ## Obsidian Vault MCP 3.0.3
 
-            - Fixed MinerU HTML table images so validated local figures are normalized and packaged.
+            - Require MCP Python SDK 1.30 or later (below 2.0) to address CVE-2026-115563. Thanks to @Prem95 for PR #19.
+            - Complete the stdio handshake before closing the connection to fix intermittent installer and wheel smoke checks.
 
             - Five Analysis types with deterministic Obsidian Base views.
             - 31 MCP tools across the production architecture.
