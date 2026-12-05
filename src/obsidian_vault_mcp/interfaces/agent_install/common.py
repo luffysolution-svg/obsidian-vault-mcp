@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 import json
@@ -16,7 +17,9 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 import yaml
-from mcp.types import LATEST_PROTOCOL_VERSION
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.types import Implementation
 
 from ... import __version__
 
@@ -533,88 +536,26 @@ def mcp_stdio_handshake(
     args: Sequence[str] = SERVER_ARGS,
     timeout: float = 10.0,
     expected_tool_count: int = SERVER_TOOL_COUNT,
-    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> bool:
-    """Initialize the configured server and require the production tool surface."""
+    """Initialize and discover tools before closing the server's stdin."""
+    async def probe() -> bool:
+        server = StdioServerParameters(command=command, args=list(args), env=dict(os.environ))
+        client_info = Implementation(name="obsidian-vault-mcp-installer", version=__version__)
+        with open(os.devnull, "w", encoding="utf-8") as stderr:
+            async with stdio_client(server, errlog=stderr) as (read, write):
+                async with ClientSession(read, write, client_info=client_info) as session:
+                    await session.initialize()
+                    tools = (await session.list_tools()).tools
+                    return len(tools) == expected_tool_count and len({tool.name for tool in tools}) == expected_tool_count
 
-    initialize = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": LATEST_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "obsidian-vault-mcp-installer", "version": __version__},
-        },
-    }
-    initialized = {
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized",
-        "params": {},
-    }
-    tools_list = {
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/list",
-        "params": {},
-    }
-    request_stream = "".join(
-        json.dumps(message, separators=(",", ":")) + "\n"
-        for message in (initialize, initialized, tools_list)
-    )
-    for _attempt in range(2):
-        try:
-            completed = runner(
-                [command, *args],
-                input=request_stream,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
+    async def run_probe() -> bool:
+        return await asyncio.wait_for(probe(), timeout=timeout)
 
-        if completed.returncode != 0:
-            return False
-        initialize_seen = False
-        tools_seen = False
-        initialize_ok = False
-        tools_ok = False
-        for line in completed.stdout.splitlines():
-            try:
-                response = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(response, dict):
-                continue
-            response_id = response.get("id")
-            if response_id == 1:
-                initialize_seen = True
-                initialize_ok = (
-                    "error" not in response
-                    and isinstance(response.get("result"), dict)
-                )
-            elif response_id == 2:
-                tools_seen = True
-                if "error" in response:
-                    continue
-                result = response.get("result")
-                tools = result.get("tools") if isinstance(result, dict) else None
-                names = [
-                    tool.get("name")
-                    for tool in tools
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str)
-                ] if isinstance(tools, list) else []
-                tools_ok = (
-                    len(names) == expected_tool_count
-                    and len(set(names)) == expected_tool_count
-                )
-        if initialize_ok and tools_ok:
-            return True
-        if (initialize_seen and not initialize_ok) or (tools_seen and not tools_ok):
-            return False
-    return False
+    try:
+        return asyncio.run(run_probe())
+    except Exception:
+        # Missing executables, protocol errors and timeouts all fail this health check.
+        return False
 
 
 def install_configuration(

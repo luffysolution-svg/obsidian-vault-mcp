@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -50,85 +51,53 @@ def found(executable: str) -> str:
     return f"/test-bin/{executable}"
 
 
-def test_stdio_handshake_reports_the_package_version() -> None:
-    requests: list[list[dict[str, object]]] = []
+@pytest.mark.parametrize(("tool_count", "stall", "expected"), [(31, False, True), (26, False, False), (31, True, False)])
+def test_stdio_handshake_keeps_stdin_open_until_tool_list_completes(
+    tmp_path: Path, tool_count: int, stall: bool, expected: bool
+) -> None:
+    server = tmp_path / "server.py"
+    server.write_text(
+        """
+import json
+import sys
+import time
 
-    def runner(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
-        requests.append(
-            [
-                json.loads(line)
-                for line in kwargs["input"].splitlines()
-                if line
-            ]
-        )
-        tools = [{"name": f"tool-{index}"} for index in range(31)]
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            stdout=(
-                '{"jsonrpc":"2.0","id":1,"result":{}}\n'
-                + json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}})
-                + "\n"
-            ),
-            stderr="",
-        )
+def read():
+    return json.loads(sys.stdin.readline())
 
-    assert mcp_stdio_handshake(runner=runner)
-    assert requests[0][0]["params"]["clientInfo"] == {
-        "name": "obsidian-vault-mcp-installer",
-        "version": __version__,
-    }
-    assert [message["method"] for message in requests[0]] == [
-        "initialize",
-        "notifications/initialized",
-        "tools/list",
-    ]
+def send(request, result):
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
-
-def test_stdio_handshake_rejects_an_old_tool_surface() -> None:
-    calls = 0
-
-    def runner(command: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
-        nonlocal calls
-        calls += 1
-        tools = [{"name": f"tool-{index}"} for index in range(26)]
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            stdout=(
-                '{"jsonrpc":"2.0","id":1,"result":{}}\n'
-                + json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}})
-                + "\n"
-            ),
-            stderr="",
-        )
-
-    assert not mcp_stdio_handshake(runner=runner)
-    assert calls == 1
-
-
-def test_stdio_handshake_retries_one_incomplete_successful_response() -> None:
-    calls = 0
-
-    def runner(command: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
-        nonlocal calls
-        calls += 1
-        tools = [{"name": f"tool-{index}"} for index in range(31)]
-        tools_response = (
-            json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}})
-            + "\n"
-            if calls == 2
-            else ""
-        )
-        return subprocess.CompletedProcess(
-            command,
-            0,
-            stdout='{"jsonrpc":"2.0","id":1,"result":{}}\n' + tools_response,
-            stderr="",
-        )
-
-    assert mcp_stdio_handshake(runner=runner)
-    assert calls == 2
+initialize = read()
+assert initialize["method"] == "initialize"
+assert initialize["params"]["clientInfo"] == {"name": "obsidian-vault-mcp-installer", "version": sys.argv[2]}
+send(initialize, {
+    "protocolVersion": initialize["params"]["protocolVersion"],
+    "capabilities": {"tools": {}},
+    "serverInfo": {"name": "test", "version": "1"},
+})
+assert read()["method"] == "notifications/initialized"
+request = read()
+assert request["method"] == "tools/list"
+if sys.argv[3] == "True":
+    time.sleep(60)
+else:
+    # Refuse to answer if the client has already closed stdin. A delayed
+    # listing also checks that the client waits for the actual reply.
+    time.sleep(0.05)
+    if sys.platform != "win32":
+        import select
+        assert not select.select([sys.stdin], [], [], 0)[0], "stdin closed before tools/list response"
+    send(request, {"tools": [{"name": f"t{i}", "inputSchema": {"type": "object"}} for i in range(int(sys.argv[1]))]})
+    sys.stdin.read()
+""",
+        encoding="utf-8",
+    )
+    assert mcp_stdio_handshake(
+        command=sys.executable,
+        args=(str(server), str(tool_count), __version__, str(stall)),
+        timeout=1 if stall else 10,
+    ) is expected
 
 
 @pytest.mark.parametrize(
