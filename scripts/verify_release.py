@@ -225,11 +225,8 @@ def check_installer_version_binding() -> None:
     version_values: list[ast.expr] = []
     if handshake is not None:
         for node in ast.walk(handshake):
-            if not isinstance(node, ast.Dict):
-                continue
-            for key, value in zip(node.keys, node.values):
-                if isinstance(key, ast.Constant) and key.value == "version":
-                    version_values.append(value)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Implementation":
+                version_values.extend(keyword.value for keyword in node.keywords if keyword.arg == "version")
     if (
         not imports_package_version
         or len(version_values) != 1
